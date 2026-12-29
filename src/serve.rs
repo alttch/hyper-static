@@ -9,7 +9,7 @@ use tokio::io::AsyncSeekExt;
 
 pub static DEFAULT_MIME_TYPE: &str = "application/octet-stream";
 
-const TIME_STR: &str = "%a, %d %b %Y %T %Z";
+const TIME_STR: &str = "%a, %d %b %Y %T GMT";
 
 #[derive(Debug, EnumStr, Copy, Clone, Eq, PartialEq)]
 pub enum ErrorKind {
@@ -123,6 +123,14 @@ fn etag_match(inm_hdr: &hyper::header::HeaderValue, etag: &str) -> Result<bool, 
     Ok(false)
 }
 
+fn unix_parts(t: jiff::Timestamp) -> (i64, u32) {
+    let ns = t.as_nanosecond();
+    (
+        ns.div_euclid(1_000_000_000) as i64,
+        ns.rem_euclid(1_000_000_000) as u32,
+    )
+}
+
 macro_rules! resp {
     ($code: expr, $lm: expr, $et: expr, $mt: expr) => {
         Response::builder()
@@ -130,9 +138,7 @@ macro_rules! resp {
             .header(hyper::header::ACCEPT_RANGES, "bytes")
             .header(
                 hyper::header::LAST_MODIFIED,
-                $lm.with_timezone(&chrono_tz::GMT)
-                    .format(TIME_STR)
-                    .to_string(),
+                $lm.strftime(TIME_STR).to_string(),
             )
             .header("ETag", $et)
             .header(
@@ -190,11 +196,13 @@ pub async fn static_file<'a>(
                     int_error!(e);
                 }
             };
-            let last_modified: chrono::DateTime<chrono::Utc> = lmt.into();
+            let last_modified = jiff::Timestamp::try_from(lmt).map_err(Error::internal)?;
+            // ETags use floor seconds and a positive nanosecond remainder, even before 1970.
+            let (seconds, nanos) = unix_parts(last_modified);
             let mut hasher = hashing::Sha256::new();
             hasher.update(file_path.to_string_lossy().as_bytes());
-            hasher.update(&last_modified.timestamp().to_le_bytes());
-            hasher.update(&last_modified.timestamp_subsec_nanos().to_le_bytes());
+            hasher.update(&seconds.to_le_bytes());
+            hasher.update(&nanos.to_le_bytes());
             (
                 v,
                 size,
@@ -221,8 +229,8 @@ pub async fn static_file<'a>(
         }
     } else if let Some(h) = headers.get(hyper::header::IF_MODIFIED_SINCE) {
         let hdr = h.to_str().map_err(|_| Error::bad_req())?;
-        let dt = chrono::DateTime::parse_from_rfc2822(hdr).map_err(|_| Error::bad_req())?;
-        if last_modified.timestamp() == dt.timestamp() {
+        let dt = jiff::fmt::rfc2822::parse(hdr).map_err(|_| Error::bad_req())?;
+        if unix_parts(last_modified).0 == unix_parts(dt.timestamp()).0 {
             not_modified!();
         }
     }
