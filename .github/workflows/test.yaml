@@ -19,25 +19,16 @@ jobs:
           - '--no-default-features --features=hashing-sha2'
     steps:
       - name: Checkout sources
-        uses: actions/checkout@v3.1.0
+        uses: actions/checkout@v7
       - name: Cache Cargo files
-        uses: actions/cache@v3.0.10
+        uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml') }}
       - name: Install toolchain
-        uses: actions-rs/toolchain@v1.0.7
-        with:
-          toolchain: stable
-          profile: minimal
-          override: true
+        run: rustup toolchain install stable --profile minimal
       - name: Run tests
-        uses: actions-rs/cargo@v1.0.3
-        with:
-          command: test
-          args: --verbose ${{ matrix.extra-cargo-args }}
+        run: cargo +stable test --verbose ${{ matrix.extra-cargo-args }}
